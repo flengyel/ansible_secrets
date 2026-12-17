@@ -10,7 +10,7 @@
 # Requirements:
 #   - Run from the repository root (./setup.sh)
 #   - You will be prompted ONLY for your sudo password (if needed).
-#   - The Ansible Vault password and the GPG passphrase are generated automatically (48 chars).
+#   - The Ansible Vault password (48 chars) and GPG passphrase (64 chars) are generated automatically.
 
 set -euo pipefail
 
@@ -155,9 +155,9 @@ else
   sudo chmod 0600 "$VAULT_PASS_FILE" || true
 fi
 
-# 2b. Create the encrypted vault.yml containing the single GPG passphrase (48 chars), non-interactive
+# 2b. Create the encrypted vault.yml containing the single GPG passphrase (64 chars), non-interactive
 if [[ ! -f "$VAULT_FILE" ]]; then
-  echo "--> Creating encrypted vault file at ${VAULT_FILE} (48-char GPG passphrase)..."
+  echo "--> Creating encrypted vault file at ${VAULT_FILE} (64-char GPG passphrase)..."
   [[ -x "$VENV_ANSIBLE_VAULT" ]] || die "ansible-vault not found in venv at: $VENV_ANSIBLE_VAULT"
 
   GPG_PASSPHRASE="$(openssl rand -base64 48 | tr -d '\n')"
@@ -176,7 +176,7 @@ if [[ ! -f "$VAULT_FILE" ]]; then
   empty_cfg="${tmp_dir}/ansible.cfg"
 
   run_as_admin mkfifo -m 600 "$fifo"
-  run_as_admin sh -c ": > '$empty_cfg'"
+  run_as_admin sh -c ': > "$1"' _ "$empty_cfg"
   run_as_admin chmod 600 "$empty_cfg"
 
   writer_pid=""
@@ -222,8 +222,10 @@ else
   sudo chmod 0640 "$VAULT_FILE" || true
 fi
 
-# 3. Deploy ansible.cfg
-if [[ -f "$REPO_ANSIBLE_CFG_SRC" ]]; then
+# 3. Deploy ansible.cfg (preserve existing local config on re-run)
+if [[ -f "$ANSIBLE_CFG" ]]; then
+  echo "--> ansible.cfg already exists at ${ANSIBLE_CFG}. Skipping to preserve local configuration."
+elif [[ -f "$REPO_ANSIBLE_CFG_SRC" ]]; then
   echo "--> Copying ansible.cfg from repository..."
   sudo install -m 0640 -o "$ADMIN_USER" -g "$ADMIN_GROUP" "$REPO_ANSIBLE_CFG_SRC" "$ANSIBLE_CFG"
 else
@@ -234,7 +236,6 @@ else
 [defaults]
 inventory = ./inventory
 vault_password_file = ./.ansible_vault_password
-host_key_checking = False
 
 [privilege_escalation]
 become = true
@@ -246,8 +247,10 @@ EOF
   rm -f "$tmp_cfg"
 fi
 
-# 4. Deploy inventory
-if [[ -f "$REPO_INVENTORY_SRC" ]]; then
+# 4. Deploy inventory (preserve existing local inventory on re-run)
+if [[ -f "$INVENTORY" ]]; then
+  echo "--> inventory already exists at ${INVENTORY}. Skipping to preserve local configuration."
+elif [[ -f "$REPO_INVENTORY_SRC" ]]; then
   echo "--> Copying inventory from repository..."
   sudo install -m 0640 -o "$ADMIN_USER" -g "$ADMIN_GROUP" "$REPO_INVENTORY_SRC" "$INVENTORY"
 else
@@ -262,8 +265,10 @@ EOF
   rm -f "$tmp_inv"
 fi
 
-# 5. Deploy Playbook and Tasks
-if [[ -f "$REPO_PLAYBOOK_SRC" ]]; then
+# 5. Deploy Playbook and Tasks (preserve existing playbook secret list on re-run)
+if [[ -f "$PLAYBOOK_FILE" ]]; then
+  echo "--> Playbook already exists at ${PLAYBOOK_FILE}. Skipping to preserve local secret list."
+elif [[ -f "$REPO_PLAYBOOK_SRC" ]]; then
   echo "--> Copying playbook from repository..."
   sudo install -m 0640 -o "$ADMIN_USER" -g "$ADMIN_GROUP" "$REPO_PLAYBOOK_SRC" "$PLAYBOOK_FILE"
 fi
@@ -292,6 +297,7 @@ BASE_DIR="/opt/ansible_secrets"
 FILES_DIR="${BASE_DIR}/files"
 VAULT_FILE="${BASE_DIR}/group_vars/all/vault.yml"
 VAULT_PASS_FILE="${BASE_DIR}/.ansible_vault_password"
+VENV_PYTHON="${BASE_DIR}/venv/bin/python"
 VENV_ANSIBLE_VAULT="${BASE_DIR}/venv/bin/ansible-vault"
 
 if [[ $# -ne 1 ]]; then
@@ -300,11 +306,16 @@ if [[ $# -ne 1 ]]; then
 fi
 
 SECRET_NAME="$1"
+if [[ ! "${SECRET_NAME}" =~ ^[a-zA-Z0-9._-]+$ || "${SECRET_NAME}" == *".."* ]]; then
+  echo "Error: Invalid secret name '${SECRET_NAME}'." >&2
+  exit 1
+fi
 OUTPUT_FILE="${FILES_DIR}/${SECRET_NAME}_secret.txt.gpg"
 
 [[ -d "$FILES_DIR" ]] || { echo "Error: missing $FILES_DIR" >&2; exit 1; }
 [[ -f "$VAULT_FILE" ]] || { echo "Error: missing $VAULT_FILE" >&2; exit 1; }
 [[ -f "$VAULT_PASS_FILE" ]] || { echo "Error: missing $VAULT_PASS_FILE" >&2; exit 1; }
+[[ -x "$VENV_PYTHON" ]] || { echo "Error: missing $VENV_PYTHON" >&2; exit 1; }
 [[ -x "$VENV_ANSIBLE_VAULT" ]] || { echo "Error: missing $VENV_ANSIBLE_VAULT" >&2; exit 1; }
 
 read -rsp "Enter secret for '${SECRET_NAME}': " SECRET_VALUE
@@ -314,20 +325,23 @@ if [[ -z "$SECRET_VALUE" ]]; then
   exit 1
 fi
 
-# Retrieve GPG passphrase from vault non-interactively
+# Retrieve GPG passphrase from vault non-interactively using PyYAML.
 GPG_PASSPHRASE="$("$VENV_ANSIBLE_VAULT" view "$VAULT_FILE" --vault-password-file "$VAULT_PASS_FILE" \
-  | awk -F': ' '/^app_gpg_passphrase:/ { gsub(/"/,"",$2); printf "%s",$2 }')"
+  | "$VENV_PYTHON" -c 'import sys, yaml; data = yaml.safe_load(sys.stdin) or {}; val = data.get("app_gpg_passphrase", ""); sys.stdout.write("" if val is None else str(val))')"
 
 if [[ -z "$GPG_PASSPHRASE" ]]; then
   echo "Error: GPG passphrase not found in vault." >&2
   exit 1
 fi
 
-# Encrypt secret (AES-256) directly to output file
+# Encrypt secret (AES-256) using a passphrase FD (never on the command line).
 printf '%s' "$SECRET_VALUE" | gpg --batch --yes --symmetric --cipher-algo AES256 \
-  --passphrase "$GPG_PASSPHRASE" \
-  --output "$OUTPUT_FILE"
+  --pinentry-mode loopback \
+  --passphrase-fd 3 \
+  --output "$OUTPUT_FILE" \
+  3< <(printf '%s\n' "$GPG_PASSPHRASE")
 
+unset SECRET_VALUE GPG_PASSPHRASE
 chmod 0640 "$OUTPUT_FILE"
 echo "Encrypted secret saved to: ${OUTPUT_FILE}"
 EOF
@@ -358,8 +372,23 @@ if [[ $# -ne 1 ]]; then
   exit 1
 fi
 
-SECRET_FILE="${CREDENTIAL_STORE}/${1}_secret.txt.gpg"
-gpg --batch --quiet --yes --passphrase-file "$PASSPHRASE_FILE" --decrypt "$SECRET_FILE" 2>/dev/null
+SECRET_NAME="$1"
+if [[ ! "${SECRET_NAME}" =~ ^[a-zA-Z0-9._-]+$ || "${SECRET_NAME}" == *".."* ]]; then
+  echo "Error: Invalid secret name '${SECRET_NAME}'." >&2
+  exit 1
+fi
+
+SECRET_FILE="${CREDENTIAL_STORE}/${SECRET_NAME}_secret.txt.gpg"
+if [[ ! -r "$SECRET_FILE" ]]; then
+  echo "Error: Encrypted secret for '${SECRET_NAME}' not found or not readable." >&2
+  exit 1
+fi
+if [[ ! -r "$PASSPHRASE_FILE" ]]; then
+  echo "Error: GPG passphrase file not found or not readable." >&2
+  exit 1
+fi
+
+gpg --batch --quiet --yes --pinentry-mode loopback --passphrase-file "$PASSPHRASE_FILE" --decrypt "$SECRET_FILE" 2>/dev/null
 EOF
   sudo install -m 0750 -o "$SERVICE_USER" -g "$SECRET_GROUP" "$tmp_get" "$GET_SECRET_BASH"
   rm -f "$tmp_get"
