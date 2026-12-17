@@ -169,8 +169,8 @@ This script securely retrieves credentials and uses the command-line tool `ldaps
 ```bash
 #!/bin/bash
 #
-# Resolves a Login ID to an NetID by querying the LDAP directory.
-# Accepts either a Login ID or an 10-digit NetID as input.
+# Resolves a Login ID to a NetID by querying the LDAP directory.
+# Accepts either a Login ID or a 10-digit NetID as input.
 
 set -euo pipefail
 
@@ -203,14 +203,14 @@ MY_LDAP="ldaps://ldap.example.com:636"
 BASEDN="CN=users,dc=example,dc=com"
 CACERT="/etc/pki/tls/example.com.pem"
 
-# Check if the first argument looks like an 10-digit EMPLID.
+# Check if the first argument looks like a 10-digit EMPLID.
 # If it does, just print it back out.
 if [[ "$1" =~ ^[0-9]{10}$ ]]; then
     echo "$1"
     exit 0
 fi
 
-# If it's not an NetID, assume it's a login ID and query LDAP.
+# If it's not a NetID, assume it's a login ID and query LDAP.
 LOGIN_ID="$1"
 
 # The ldapsearch command now uses safely quoted variables.
@@ -251,12 +251,12 @@ except ImportError:
 def main():
     """Main execution function"""
     parser = argparse.ArgumentParser(
-        description="Resolves a Login ID to an NetID by querying the LDAP directory."
+        description="Resolves a Login ID to a NetID by querying the LDAP directory."
     )
-    parser.add_argument("identifier", help="A Login ID or an 10-digit NetID.")
+    parser.add_argument("identifier", help="A Login ID or a 10-digit NetID.")
     args = parser.parse_args()
 
-    # If the input is already an 10-digit NetID, just print it and exit.
+    # If the input is already a 10-digit NetID, just print it and exit.
     if re.fullmatch(r'\d{10}', args.identifier):
         print(args.identifier)
         sys.exit(0)
@@ -264,7 +264,9 @@ def main():
     login_id = args.identifier
     ldap_conn = None
     try:
-        # Use the helper to establish a secure, authenticated LDAP connection.
+        # Use the helper to establish a secure, authenticated LDAPS connection.
+        # TLS certificate verification is enabled by default (pass ca_certs_file
+        # for internal CAs). The helper raises on failure.
         ldap_conn = create_ldap_connection(
             "oud.example.com", "svc_alpha", "svc_beta"
         )

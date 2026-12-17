@@ -37,7 +37,7 @@ vars:
     - db_gamma_secret.txt.gpg
 ```
 
-* Add the new filename to the list**
+* **Add the new filename to the list:**
 ```yaml
   encrypted_secret_files:
     - svc_alpha_secret.txt.gpg
@@ -82,7 +82,7 @@ echo "Successfully retrieved secret. Now connecting to database..."
 unset MSSQL_PASS # Clean up
 ```
 
-* In a Python script (Recommended Method)**:
+* **In a Python script (Recommended Method):**
     If the new secret is for a database or LDAP connection, you should use the high-level `connection_helpers` module.
 
 ```python
@@ -113,6 +113,10 @@ try:
     )
     print("Successfully connected to the MSSQL database.")
     # ... your database logic ...
+
+except Exception as e:
+    print(f"Database connection error: {e}", file=sys.stderr)
+    sys.exit(1)
 
 finally:
     if conn:

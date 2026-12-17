@@ -30,24 +30,28 @@ This example uses **two secrets**:
 
 - Idempotency: Checks if the identity is already loaded before attempting decryption.
     
-- Process Management: Automatically handles ssh-agent lifecycle and persists environment variables to `~/.ssh/agent.env`.
+- Process Management: Automatically handles `ssh-agent` lifecycle (only restarting the agent if it is unreachable) and persists environment variables to `~/.ssh/agent.env` with mode `0600`.
     
-- Security: Uses SSH_ASKPASS with a temporary, self-deleting helper script to feed the passphrase to `ssh-add`.
+- Security: Uses `SSH_ASKPASS` (`SSH_ASKPASS_REQUIRE=force`) with a temporary, self-deleting helper script that reads `GIT_PASSPHRASE` from a command-scoped environment variable so the passphrase is never written to disk.
     
 
 ### Shell Integration
 
-To automate your workflow, add the following to your `~/.bashrc` or `~/.bashrc_custom`:
-
-# 1. Ensure the identity is loaded into the agent  
-load_github_identity.sh  
-  
-# 2. Source the agent environment into the current shell  
+To automate your workflow, add the following to your `~/.bashrc`:
 
 ```bash
-if [ -f "$HOME/.ssh/agent.env" ]; then  
-    . "$HOME/.ssh/agent.env" > /dev/null  
-fi  
+# Reuse persisted ssh-agent environment created by load_github_identity.sh.
+if [[ -r "${HOME}/.ssh/agent.env" ]]; then
+  source "${HOME}/.ssh/agent.env" >/dev/null
+fi
+
+# Ensure GitHub SSH identity is loaded after restarts.
+if ! ssh-add -l >/dev/null 2>&1 && [[ -x /usr/local/bin/load_github_identity.sh ]]; then
+  /usr/local/bin/load_github_identity.sh >/dev/null 2>&1
+  if [[ -r "${HOME}/.ssh/agent.env" ]]; then
+    source "${HOME}/.ssh/agent.env" >/dev/null
+  fi
+fi
 ```
 
 ## 2. Python Example: Programmatic Retrieval
@@ -57,25 +61,32 @@ Python applications should use the secret_retriever module for direct integratio
 ### Usage Pattern
 
 ```python
-import os  
-from ansible_secret_helpers.secret_retriever import get_secret  
-  
-def main():  
-    try:  
-        # Retrieve secret 'gitphrase' (matches gitphrase_secret.txt.gpg)  
-        git_pass = get_secret("gitphrase")  
-         
-        # Application logic here...  
-        # print(f"Successfully retrieved secret of length: {len(git_pass)}")  
-         
-        # Best Practice: Explicitly clear secret from memory when done  
-        del git_pass  
-         
-    except Exception as e:  
-        print(f"Failed to retrieve secret: {e}")  
-  
-if __name__ == "__main__":  
-    main()  
+import sys
+
+HELPER_LIB_PATH = "/usr/local/lib/ansible_secret_helpers"
+if HELPER_LIB_PATH not in sys.path:
+    sys.path.append(HELPER_LIB_PATH)
+
+from secret_retriever import get_secret
+
+
+def main():
+    try:
+        # Retrieve secret 'gitphrase' (matches gitphrase_secret.txt.gpg)
+        git_pass = get_secret("gitphrase")
+
+        # Application logic here...
+        # print(f"Successfully retrieved secret of length: {len(git_pass)}")
+
+        # Best Practice: Drop local reference when done
+        del git_pass
+
+    except Exception as e:
+        print(f"Failed to retrieve secret: {e}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()
 ```
 
 ## 3. Mandatory Security Protocols

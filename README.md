@@ -15,7 +15,8 @@ The setup script:
 - creates/updates the admin toolkit under `/opt/ansible_secrets` (including a Python venv)
 - installs runtime helpers to `/usr/local/bin` and `/usr/local/lib`
 - creates `.ansible_vault_password` and an encrypted `group_vars/all/vault.yml`
-- generates both the **Ansible Vault password** and the **single GPG passphrase** automatically (**48 characters** each)
+- generates both the **Ansible Vault password** (**48 characters**) and the **single GPG passphrase** (**64 characters**) automatically
+- preserves existing vault files, `ansible.cfg`, `inventory`, and `deploy_secrets.yml` if re-run
 - prompts only for your **sudo** password (when required)
 
 If the script adds you to the `appsecretaccess` group, you must **log out and log back in** for the new group membership to take effect.
@@ -28,7 +29,7 @@ Ansible Secrets consists of three security components and relies on a specific d
 
 - Application project directories contain the Bash and Python scripts to protect. Those scripts will consume the secrets at runtime but will never contain them.
 - Ansible Deployment Project (e.g., `/opt/ansible_secrets`). This is a self-contained administrative toolkit used **only** for the setup and maintenance of the secrets. It contains the Ansible playbook, the vault, and the source GPG-encrypted files. Your application scripts have no knowledge of, and will never interact with, this directory.
-- Runtime Secrets Directory (e.g., `/opt/credential_store`).This is the secure, permissions-restricted location on the server where the Ansible playbook places the necessary files for runtime decryption. This is the **single point of interaction** for the application scripts when they need a secret.
+- Runtime Secrets Directory (e.g., `/opt/credential_store`). This is the secure, permissions-restricted location on the server where the Ansible playbook places the necessary files for runtime decryption. This is the **single point of interaction** for the application scripts when they need a secret.
 
 ```plaintext
 /
@@ -68,7 +69,7 @@ Ansible Secrets consists of three security components and relies on a specific d
 
 #### GPG Encryption
 
-This component provides confidentiality for your application secrets. Each secret is encrypted with GPG(AES-256 cipher) and the resulting file (e.g., `svc_alpha_secret.txt.gpg`) is stored in the**Runtime Secrets Directory**. A single, strong GPG passphrase is used to encrypt the secrets files.
+This component provides confidentiality for your application secrets. Each secret is encrypted with GPG (AES-256 cipher) and the resulting file (e.g., `svc_alpha_secret.txt.gpg`) is stored in the **Runtime Secrets Directory**. A single, strong GPG passphrase is used to encrypt the secrets files.
 
 #### Ansible Vault
 
@@ -76,7 +77,7 @@ This component protects the GPG passphrase. The passphrase--which is the key to 
 
 #### Linux Permissions
 
-This component enforces access control. A dedicated group (`appsecretaccess`) is used to govern who can executethe scripts in your **Application Projects** that require credentials. The permissions on the **Runtime Secrets Directory** are set so that only members of this group can read the encrypted passwords and the GPG passphrase file.
+This component enforces access control. A dedicated group (`appsecretaccess`) is used to govern who can execute the scripts in your **Application Projects** that require credentials. The permissions on the **Runtime Secrets Directory** are set so that only members of this group can read the encrypted passwords and the GPG passphrase file.
 
 ## Deployment and Runtime
 
@@ -84,7 +85,7 @@ The Ansible Secrets implementation has two phases: a one-time setup controlled b
 
 ### Phase 1: Deployment (Controlled by Ansible)
 
-This is the administrative process for securely placing the secrets on the server, executed from withinthe **Ansible Deployment Project**. You run an Ansible playbook that performs the following steps:
+This is the administrative process for securely placing the secrets on the server, executed from within the **Ansible Deployment Project**. You run an Ansible playbook that performs the following steps:
 
 - Ansible uses its Vault password to decrypt the GPG passphrase in memory.
 - It creates the secure **Runtime Secrets Directory** on the server (e.g., `/opt/credential_store`).
@@ -112,5 +113,5 @@ Note: when a user is newly added to `appsecretaccess`, they must start a fresh l
 
 The repository includes an `examples/` directory with practical usage patterns:
 
-- `examples/load_github_identity.sh`: sample application script that retrieves a GitHub SSH key passphrase from Ansible Secrets (e.g., secret name `gitphrase`) and loads the identity into `ssh-agent`.
+- `examples/load_github_identity.sh`: sample application script that retrieves a GitHub SSH key filename (`gitkey`) and passphrase (`gitphrase`) from Ansible Secrets and loads the identity into `ssh-agent` without writing the passphrase to disk.
 - `examples/EXAMPLES.md` (and `examples/EXAMPLES.pdf`): usage patterns for Bash and Python consumers.

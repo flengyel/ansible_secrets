@@ -1,6 +1,6 @@
 # Using Ansible Secrets in a Cron Job
 
-This document shows how to modify a Python script to use the Ansible Secrets system when scheduled for exection `cron`.
+This document shows how to modify a Python script to use the Ansible Secrets system when scheduled for execution via `cron`.
 
 ## Example
 
@@ -27,7 +27,7 @@ Here is the recommended `crontab` entry:
 ```
 
 This entry, owned by the `hapless` user, executes the wrapper script once per day. 
-The user running the cron job must be a member of the `appsecureaccess` group on the local machine (see `INSTALLATION` for details).  
+The user running the cron job must be a member of the `appsecretaccess` group on the local machine (see `INSTALLATION` for details).  
 
 ### 2. The Wrapper Script (`_venv.sh`)
 
@@ -129,7 +129,6 @@ This version uses the recommended helper module to securely establish the databa
 
 import csv
 import sqlalchemy
-import cx_Oracle as cx
 import sys
 
 # --- Start: Required code block for secret retrieval ---

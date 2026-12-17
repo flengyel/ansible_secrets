@@ -1,6 +1,6 @@
 # Installation Guide: Secure Credential Management with GPG and Ansible Vault
 
-This guide will walk through the setup of the Ansible Secrets project, secret encryption , the Ansible playbook for local deployment, and finally, the integration with Bash and Python scripts.
+This guide will walk through the setup of the Ansible Secrets project, secret encryption, the Ansible playbook for local deployment, and finally, the integration with Bash and Python scripts.
 
 **Placeholders Used in This Guide (REPLACE WITH YOUR ACTUAL VALUES):**
 
@@ -8,7 +8,7 @@ This guide will walk through the setup of the Ansible Secrets project, secret en
   1. LDAP DM Password: `Ldap&DmP@sswOrd!2025`
   2. LDAP RO Password: `LdapR0nlyP@sswOrd`
   3. Oracle DB Password: `S3cureOracle!P@ss`
-- **Single GPG Passphrase (to encrypt above passwords):** Generated automatically by `setup.sh` (48 characters) and stored encrypted in `/opt/ansible_secrets/group_vars/all/vault.yml`.
+- **Single GPG Passphrase (to encrypt above passwords):** Generated automatically by `setup.sh` (64 characters) and stored encrypted in `/opt/ansible_secrets/group_vars/all/vault.yml`.
 - **Ansible Vault Password (to protect the GPG passphrase):** Generated automatically by `setup.sh` (48 characters) and stored in `/opt/ansible_secrets/.ansible_vault_password` (mode `0600`).
 - **Project & Secret Directories:**
   1. Ansible Project: `/opt/ansible_secrets`
@@ -47,15 +47,17 @@ From the **repository root** on the target host:
 ./setup.sh
 ```
 
-The script will prompt only for your **sudo** password (when required). It will **not** prompt you for an Ansible Vault password or a GPG passphrase; both are generated automatically (**48 characters** each).
+The script will prompt only for your **sudo** password (when required). It will **not** prompt you for an Ansible Vault password or a GPG passphrase; both are generated automatically (**48 characters** for the vault password and **64 characters** for the GPG passphrase).
 
 ### What setup.sh creates/installs
 
 - Admin toolkit at `/opt/ansible_secrets` (including `venv/`, `ansible.cfg`, `inventory`, playbook, tasks, and `add-secret.sh`)
 - `/opt/ansible_secrets/.ansible_vault_password` (mode `0600`)
 - `/opt/ansible_secrets/group_vars/all/vault.yml` (encrypted; mode `0640`) containing `app_gpg_passphrase`
+- Preserves existing `.ansible_vault_password`, `vault.yml`, `ansible.cfg`, `inventory`, and `deploy_secrets.yml` if re-run
 - Runtime helpers:
   - `/usr/local/bin/get_secret.sh` (mode `0750`, owner `service_account:appsecretaccess`)
+  - `/usr/local/bin/secure-app.sh` (mode `0755`, owner `root:root`)
   - `/usr/local/lib/ansible_secret_helpers/` (dir `0750`, files `0640`, owner `service_account:appsecretaccess`)
 
 If `setup.sh` adds you to the `appsecretaccess` group, you must **log out and log back in** before the new permissions apply.
@@ -173,7 +175,6 @@ pip install ansible-core gnupg
 [defaults]
 inventory = ./inventory
 vault_password_file = ./.ansible_vault_password
-host_key_checking = False
 
 [privilege_escalation]
 become = true
@@ -227,7 +228,7 @@ Create `/opt/ansible_secrets/deploy_secrets.yml`:
         owner: "{{ service_user }}"
         group: "{{ secret_access_group }}"
         mode: '0440'
-      with_items: "{{ encrypted_secret_files }}"
+      loop: "{{ encrypted_secret_files }}"
 ```
 
 *Create a supporting task file: `tasks/setup.yml`*:
@@ -269,7 +270,7 @@ application secrets.
 
 ### 3.1. Prepare the Ansible Vault
 
-> If you ran `./setup.sh`, this section is already complete: `.ansible_vault_password` and the encrypted `group_vars/all/vault.yml` are created automatically with randomly generated 48-character values.
+> If you ran `./setup.sh`, this section is already complete: `.ansible_vault_password` (48 chars) and the encrypted `group_vars/all/vault.yml` (64-char GPG passphrase) are created automatically.
 
 
 
@@ -334,107 +335,112 @@ FILES_DIR="${ANSIBLE_PROJECT_DIR}/files"
 VAULT_FILE="${ANSIBLE_PROJECT_DIR}/group_vars/all/vault.yml"
 VAULT_PASS_FILE="${ANSIBLE_PROJECT_DIR}/.ansible_vault_password"
 VENV_PATH="${ANSIBLE_PROJECT_DIR}/venv/bin/activate"
-
-# --- NEW: Define a temporary file and ensure it's cleaned up on exit ---
-TEMP_FILE=$(mktemp /tmp/add-secret.XXXXXX)
+TEMP_FILE=""
 
 cleanup() {
-    rm -f "$TEMP_FILE"
-    unset SECRET GPG_PASSPHRASE || true
+  if [[ -n "${TEMP_FILE:-}" ]]; then
+    rm -f "${TEMP_FILE}"
+  fi
+  unset SECRET GPG_PASSPHRASE || true
 }
 trap cleanup EXIT
-
 
 # --- Input Validation ---
 
 # 1. Check if exactly one argument (the secret name) was provided.
 if [[ $# -ne 1 ]]; then
-    echo "Usage: $0 <secret_name>" >&2
-    echo "Example: $0 oracle_db" >&2
-    exit 1
+  echo "Usage: $0 <secret_name>" >&2
+  echo "Example: $0 oracle_db" >&2
+  exit 1
 fi
 
 SECRET_NAME="$1"
+
+# Validate secret name to prevent path traversal.
+if [[ ! "${SECRET_NAME}" =~ ^[a-zA-Z0-9._-]+$ || "${SECRET_NAME}" == *".."* ]]; then
+  echo "Error: Invalid secret name '${SECRET_NAME}'." >&2
+  exit 1
+fi
+
 OUTPUT_FILE="${FILES_DIR}/${SECRET_NAME}_secret.txt.gpg"
 
 # 2. Check if required directories and files exist.
-if [[ ! -d "$ANSIBLE_PROJECT_DIR" ]]; then
-    echo "Error: Ansible project directory not found at '$ANSIBLE_PROJECT_DIR'" >&2
-    exit 1
+if [[ ! -d "${ANSIBLE_PROJECT_DIR}" ]]; then
+  echo "Error: Ansible project directory not found at '${ANSIBLE_PROJECT_DIR}'" >&2
+  exit 1
 fi
-if [[ ! -f "$VAULT_FILE" ]]; then
-    echo "Error: Ansible Vault file not found at '$VAULT_FILE'" >&2
-    exit 1
+if [[ ! -f "${VAULT_FILE}" ]]; then
+  echo "Error: Ansible Vault file not found at '${VAULT_FILE}'" >&2
+  exit 1
 fi
-if [[ ! -f "$VAULT_PASS_FILE" ]]; then
-    echo "Error: Vault password file not found at '$VAULT_PASS_FILE'" >&2
-    exit 1
+if [[ ! -f "${VAULT_PASS_FILE}" ]]; then
+  echo "Error: Vault password file not found at '${VAULT_PASS_FILE}'" >&2
+  exit 1
 fi
-if [[ ! -f "$VENV_PATH" ]]; then
-    echo "Error: Python virtual environment not found at '$VENV_PATH'" >&2
-    exit 1
+if [[ ! -f "${VENV_PATH}" ]]; then
+  echo "Error: Python virtual environment not found at '${VENV_PATH}'" >&2
+  exit 1
 fi
 
-# 3. Prompt for the secret password securely (it will not be echoed to the screen).
-read -sp "Enter the secret for '${SECRET_NAME}': " SECRET
-echo # Print a newline for better formatting after the prompt.
+# 3. Prompt for the secret password securely (raw mode, not echoed to screen).
+read -rsp "Enter the secret for '${SECRET_NAME}': " SECRET
+echo
 
-if [[ -z "$SECRET" ]]; then
-    echo "Error: Secret cannot be empty." >&2
-    exit 1
+if [[ -z "${SECRET}" ]]; then
+  echo "Error: Secret cannot be empty." >&2
+  exit 1
 fi
 
 # 4. If the output file already exists, ask for confirmation to overwrite.
-if [[ -f "$OUTPUT_FILE" ]]; then
-    read -p "Warning: '${OUTPUT_FILE}' already exists. Overwrite? (y/N) " -n 1 -r
-    echo
-    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
-        echo "Operation cancelled."
-        exit 1
-    fi
+if [[ -f "${OUTPUT_FILE}" ]]; then
+  read -p "Warning: '${OUTPUT_FILE}' already exists. Overwrite? (y/N) " -n 1 -r
+  echo
+  if [[ ! "${REPLY}" =~ ^[Yy]$ ]]; then
+    echo "Operation cancelled."
+    exit 1
+  fi
 fi
-
 
 # --- Main Logic ---
 
 echo "--> Activating virtual environment..."
-source "$VENV_PATH"
+source "${VENV_PATH}"
 
 echo "--> Retrieving GPG passphrase securely from Ansible Vault..."
-# Use the vault password file explicitly to avoid interactive prompts.
-# Extract the value without quotes or newlines.
-GPG_PASSPHRASE=$(
-    ansible-vault view "$VAULT_FILE" --vault-password-file "$VAULT_PASS_FILE"     | awk -F': ' '/^app_gpg_passphrase:/ { gsub(/"/,"",$2); printf "%s",$2 }'
-)
+# Use the vault password file explicitly and parse YAML safely with PyYAML.
+GPG_PASSPHRASE="$(
+  ansible-vault view "${VAULT_FILE}" --vault-password-file "${VAULT_PASS_FILE}" \
+    | python3 -c 'import sys, yaml; data = yaml.safe_load(sys.stdin) or {}; val = data.get("app_gpg_passphrase", ""); sys.stdout.write("" if val is None else str(val))'
+)"
 
-if [[ -z "$GPG_PASSPHRASE" ]]; then
-    echo "Error: Failed to retrieve GPG passphrase from vault. Check vault password or file content." >&2
-    exit 1
+if [[ -z "${GPG_PASSPHRASE}" ]]; then
+  echo "Error: Failed to retrieve GPG passphrase from vault. Check vault password or file content." >&2
+  exit 1
 fi
+
+TEMP_FILE="$(mktemp /tmp/add-secret.XXXXXX)"
 
 echo "--> Encrypting new secret for '${SECRET_NAME}'..."
-# We pipe the secret password directly into GPG's standard input.
-# This avoids creating a temporary plaintext file on disk.
-# IMPORTANT: Do NOT put the passphrase on the command line (visible via `ps`).
-# Provide it via a dedicated file descriptor using loopback pinentry.
-printf '%s' "$SECRET" | gpg --batch --yes --symmetric --cipher-algo AES256     --pinentry-mode loopback     --passphrase-fd 3     --output "$TEMP_FILE"     3< <(printf '%s\n' "$GPG_PASSPHRASE")
-
-# Check if GPG command succeeded.
-if [[ $? -eq 0 ]]; then
-    echo "Success! Encrypted secret created in temporary file."
-    # --- MODIFIED: Now we use sudo to move the file and set ownership. ---
-    echo "--> Moving secret to final destination and setting permissions..."
-    sudo mv "$TEMP_FILE" "$OUTPUT_FILE"
-    sudo chown service_account:appsecretaccess "$OUTPUT_FILE"
-    sudo chmod 640 "$OUTPUT_FILE"  # <-- ADD THIS LINE
-    echo "--> Permissions set to 640 (-rw-r-----)"
-    echo "--> Final file at: ${OUTPUT_FILE}"
+# Pipe the secret directly into GPG stdin so plaintext never touches disk, and
+# pass the passphrase via a dedicated file descriptor (never on the command line).
+if printf '%s' "${SECRET}" | gpg --batch --yes --symmetric --cipher-algo AES256 \
+    --pinentry-mode loopback \
+    --passphrase-fd 3 \
+    --output "${TEMP_FILE}" \
+    3< <(printf '%s\n' "${GPG_PASSPHRASE}"); then
+  echo "Success! Encrypted secret created in temporary file."
+  echo "--> Moving secret to final destination and setting permissions..."
+  sudo mv "${TEMP_FILE}" "${OUTPUT_FILE}"
+  sudo chown service_account:appsecretaccess "${OUTPUT_FILE}"
+  sudo chmod 640 "${OUTPUT_FILE}"
+  echo "--> Permissions set to 640 (-rw-r-----)"
+  echo "--> Final file at: ${OUTPUT_FILE}"
 else
-    echo "Error: GPG encryption failed." >&2
-    exit 1
+  echo "Error: GPG encryption failed." >&2
+  exit 1
 fi
 
-# Deactivate the virtual environment
+# Deactivate the virtual environment.
 deactivate
 
 echo "--> Done."
@@ -535,24 +541,37 @@ For Bash scripts, the get_secret.sh utility is the standard method for retrievin
 
   if [[ $# -ne 1 ]]; then
     echo "Usage: $0 <secret_name>" >&2
-    echo "Example: $0 db_gamma" >&2
+    echo "Example: $0 oracle_db" >&2
     exit 1
   fi
 
   SECRET_NAME="$1"
+
+  # Validate secret name to prevent path traversal.
+  if [[ ! "${SECRET_NAME}" =~ ^[a-zA-Z0-9._-]+$ || "${SECRET_NAME}" == *".."* ]]; then
+    echo "Error: Invalid secret name '${SECRET_NAME}'." >&2
+    exit 1
+  fi
+
   SECRETS_DIR="/opt/credential_store"
   ENC_FILE="${SECRETS_DIR}/${SECRET_NAME}_secret.txt.gpg"
   GPG_PASSPHRASE_FILE="${SECRETS_DIR}/.gpg_passphrase"
 
-  if [[ ! -r "$ENC_FILE" ]]; then
-      echo "Error: Encrypted secret for '${SECRET_NAME}' not found or not readable." >&2
-      exit 1
+  if [[ ! -r "${ENC_FILE}" ]]; then
+    echo "Error: Encrypted secret for '${SECRET_NAME}' not found or not readable." >&2
+    exit 1
   fi
 
-  # Decrypt and print the password to stdout
+  if [[ ! -r "${GPG_PASSPHRASE_FILE}" ]]; then
+    echo "Error: GPG passphrase file not found or not readable." >&2
+    exit 1
+  fi
+
+  # Decrypt and print the secret to stdout.
   gpg --batch --quiet --yes \
-      --passphrase-file "$GPG_PASSPHRASE_FILE" \
-      --decrypt "$ENC_FILE" 2>/dev/null
+    --pinentry-mode loopback \
+    --passphrase-file "${GPG_PASSPHRASE_FILE}" \
+    --decrypt "${ENC_FILE}" 2>/dev/null
   ```
 
 - Set its ownership and permissions:
@@ -582,94 +601,134 @@ Add the following source code:
 ```python
 # /usr/local/lib/ansible_secret_helpers/secret_retriever.py
 import os
+import re
 import subprocess
 
 SECRETS_DIR = "/opt/credential_store"
 GPG_PASSPHRASE_FILE = os.path.join(SECRETS_DIR, ".gpg_passphrase")
+_SECRET_NAME_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
+
 
 def get_secret(secret_name: str) -> str:
+    """Retrieve a decrypted secret for a given secret name.
+
+    Raises:
+        ValueError: If secret_name contains invalid characters or path traversal.
+        FileNotFoundError: If the encrypted secret file does not exist.
+        PermissionError: If the encrypted secret or passphrase file is unreadable.
+        RuntimeError: If gpg is missing or decryption fails.
     """
-    Retrieves a decrypted password for a given secret name.
-    Raises RuntimeError on failure.
-    """
+    if not secret_name or not _SECRET_NAME_RE.match(secret_name) or ".." in secret_name:
+        raise ValueError(f"Invalid secret name: {secret_name!r}")
+
     enc_file = os.path.join(SECRETS_DIR, f"{secret_name}_secret.txt.gpg")
     if not os.path.exists(enc_file):
         raise FileNotFoundError(f"Encrypted secret for '{secret_name}' not found.")
+    if not os.access(enc_file, os.R_OK):
+        raise PermissionError(f"Encrypted secret for '{secret_name}' is not readable.")
+    if not os.access(GPG_PASSPHRASE_FILE, os.R_OK):
+        raise PermissionError("GPG passphrase file is not found or not readable.")
 
     cmd = [
         "gpg", "--batch", "--quiet", "--yes",
+        "--pinentry-mode", "loopback",
         "--passphrase-file", GPG_PASSPHRASE_FILE,
-        "--decrypt", enc_file
+        "--decrypt", enc_file,
     ]
 
     try:
         result = subprocess.run(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            universal_newlines=True, check=True
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=True,
         )
-        return result.stdout.strip()
+        return result.stdout.rstrip("\r\n")
     except subprocess.CalledProcessError as e:
-        raise RuntimeError(f"GPG decryption failed for '{secret_name}': {e.stderr}")
-    except FileNotFoundError:
-        raise RuntimeError("gpg command not found. Is GnuPG installed?")
+        raise RuntimeError(f"GPG decryption failed for '{secret_name}': {e.stderr}") from e
+    except FileNotFoundError as e:
+        raise RuntimeError("gpg command not found. Is GnuPG installed?") from e
 ```
 
 ### Layer 2: Recommended `connection_helpers.py` Module
 
-This high-level module provides pre-built functions like create_db_connection() and create_ldap_connection(). It uses secret_retriever.py internally and is the best practice for connecting to services.
+This high-level module provides pre-built functions like `create_db_connection()`, `create_ldap_connection()`, and `create_ntlm_connection()`. It uses `secret_retriever.py` internally, enables TLS certificate verification by default (with optional `ca_certs_file` / `validate_cert` / `use_ssl` parameters), uses `sqlalchemy.engine.URL.create()` for safe credential escaping, and raises exceptions on failure so callers can handle errors cleanly.
 
 **Installation:**
 
-Create the file /usr/local/lib/ansible_secret_helpers/connection_helpers.py.
+Create the file `/usr/local/lib/ansible_secret_helpers/connection_helpers.py`.
 Add the following source code:
 
 ```python
 # /usr/local/lib/ansible_secret_helpers/connection_helpers.py
-import sys
 import ssl
 import sqlalchemy
-import cx_Oracle as cx
+from sqlalchemy.engine import URL
 import ldap3
-from ldap3 import Server, Connection, ALL, Tls # Requires ldap3 library
-import secret_retriever # Imports the local module
+from ldap3 import Server, Connection, ALL, Tls  # Requires ldap3 library
 
-def create_ldap_connection(ldap_server, user_secret, pswd_secret):
-    """
-    Retrieves credentials and establishes a secure LDAP connection.
-    Returns a bound ldap3 Connection object.
+try:
+    from . import secret_retriever
+except ImportError:
+    import secret_retriever
+
+
+def _build_tls(validate_cert=True, ca_certs_file=None):
+    """Build an ldap3 Tls object with certificate validation enabled by default."""
+    validate = ssl.CERT_REQUIRED if validate_cert else ssl.CERT_NONE
+    return Tls(validate=validate, ca_certs_file=ca_certs_file)
+
+
+def create_ldap_connection(
+    ldap_server,
+    user_secret,
+    pswd_secret,
+    ca_certs_file=None,
+    validate_cert=True,
+):
+    """Retrieve credentials and establish a secure LDAPS connection.
+
+    Returns a bound ldap3 Connection object. Raises on failure.
     """
     oud_user = None
     oud_pswd = None
+    oud = None
     try:
         oud_user = secret_retriever.get_secret(user_secret)
         oud_pswd = secret_retriever.get_secret(pswd_secret)
 
-        tls = Tls(validate=ssl.CERT_NONE)
+        tls = _build_tls(validate_cert=validate_cert, ca_certs_file=ca_certs_file)
         srv = Server(ldap_server, port=636, get_info=ALL, use_ssl=True, tls=tls)
         oud = Connection(srv, user=oud_user, password=oud_pswd, auto_bind=True)
 
-        # Clear credentials from memory immediately after use
+        if not oud.bound:
+            raise ConnectionError(f"Error: cannot bind to {ldap_server}")
+
+        return oud
+    except Exception:
+        if oud and oud.bound:
+            oud.unbind()
+        raise
+    finally:
+        # Drop local references to credentials (note: Python strings are immutable).
         oud_user = None
         oud_pswd = None
 
-        if not oud.bound:
-            # Use the correct server variable in the error message
-            raise ConnectionError(f'Error: cannot bind to {ldap_server}')
-        
-        # Return the connection object only on success
-        return oud
 
-    except Exception as e:
-        # Properly handle exceptions and exit
-        print(f"Error creating LDAP connection: {e}", file=sys.stderr)
-        sys.exit(1)
+def create_db_connection(
+    dbhost,
+    dbport,
+    dbsid,
+    user_secret,
+    pswd_secret,
+    engine_only=False,
+):
+    """Retrieve credentials and create a SQLAlchemy Oracle engine (and optional connection).
 
-
-def create_db_connection(dbhost, dbport, dbsid, user_secret, pswd_secret, engine_only=False):
-    """
-    Retrieves credentials and creates a DB engine and optionally a connection.
     - If engine_only is True, returns only the SQLAlchemy engine.
     - If engine_only is False (default), returns a tuple of (engine, connection).
+    Raises on failure.
     """
     db_user = None
     db_pswd = None
@@ -684,75 +743,80 @@ def create_db_connection(dbhost, dbport, dbsid, user_secret, pswd_secret, engine
         if not db_pswd:
             raise RuntimeError(f"Retrieved empty password for '{pswd_secret}'")
 
-        datasourcename = cx.makedsn(dbhost, dbport, service_name=dbsid)
-        connectstring = f'oracle+cx_oracle://{db_user}:{db_pswd}@{datasourcename}'
+        # URL.create properly escapes special characters in credentials and
+        # masks passwords in string representations/logs.
+        connect_url = URL.create(
+            drivername="oracle+cx_oracle",
+            username=db_user,
+            password=db_pswd,
+            host=dbhost,
+            port=int(dbport),
+            query={"service_name": dbsid},
+        )
 
-        # Clear credentials from memory immediately after use
-        db_user = None
-        db_pswd = None
+        engine = sqlalchemy.create_engine(connect_url, max_identifier_length=128)
 
-        engine = sqlalchemy.create_engine(connectstring, max_identifier_length=128)
-
-        # Conditional return based on the new flag
         if engine_only:
             return engine
-        else:
-            conn = engine.connect()
-            return engine, conn
-
-    except Exception as e:
-        print(f"Error creating database connection: {e}", file=sys.stderr)
-        # Ensure resources are cleaned up on failure
+        conn = engine.connect()
+        return engine, conn
+    except Exception:
         if conn:
             conn.close()
         if engine:
             engine.dispose()
-        sys.exit(1)
+        raise
+    finally:
+        db_user = None
+        db_pswd = None
 
-def create_ntlm_connection(server_address, user_secret, pswd_secret):
-    """
-    Retrieves credentials and establishes an NTLM-authenticated LDAP connection.
-    This is typically used for connecting to Microsoft Active Directory.
 
-    It assumes the user_secret contains the full NTLM-formatted username (e.g., 'DOMAIN\\user').
+def create_ntlm_connection(
+    server_address,
+    user_secret,
+    pswd_secret,
+    use_ssl=True,
+    ca_certs_file=None,
+    validate_cert=True,
+):
+    """Retrieve credentials and establish an NTLM-authenticated LDAP connection.
 
-    Args:
-        server_address (str): The address of the domain controller (e.g., '100.74.1.219:389').
-        user_secret (str): The name of the secret storing the full username.
-        pswd_secret (str): The name of the secret storing the password.
+    Typically used for Microsoft Active Directory. Assumes user_secret stores
+    the full NTLM-formatted username (e.g., 'DOMAIN\\user'). Uses LDAPS with
+    certificate verification by default.
 
-    Returns:
-        A bound ldap3 Connection object.
+    Returns a bound ldap3 Connection object. Raises on failure.
     """
     ntlm_user = None
     ntlm_pswd = None
     conn = None
     try:
-        # Retrieve the full username (DOMAIN\user) and password from secrets
         ntlm_user = secret_retriever.get_secret(user_secret)
         ntlm_pswd = secret_retriever.get_secret(pswd_secret)
 
-        # Define the server and create the connection object
-        server = ldap3.Server(server_address, get_info=ldap3.ALL)
-        conn = ldap3.Connection(server,
-                                user=ntlm_user,
-                                password=ntlm_pswd,
-                                authentication=ldap3.NTLM,
-                                auto_bind=True)
+        tls = _build_tls(validate_cert=validate_cert, ca_certs_file=ca_certs_file) if use_ssl else None
+        server = ldap3.Server(server_address, get_info=ldap3.ALL, use_ssl=use_ssl, tls=tls)
+        conn = ldap3.Connection(
+            server,
+            user=ntlm_user,
+            password=ntlm_pswd,
+            authentication=ldap3.NTLM,
+            auto_bind=True,
+        )
 
         if not conn.bound:
-            raise ldap3.core.exceptions.LDAPBindError(f"NTLM bind failed for user {ntlm_user}")
+            raise ldap3.core.exceptions.LDAPBindError(
+                f"NTLM bind failed for user {ntlm_user}"
+            )
 
-        # Clear credentials from memory and return the connection
-        ntlm_user = None
-        ntlm_pswd = None
         return conn
-
-    except Exception as e:
-        print(f"Error creating NTLM connection: {e}", file=sys.stderr)
+    except Exception:
         if conn and conn.bound:
             conn.unbind()
-        sys.exit(1)
+        raise
+    finally:
+        ntlm_user = None
+        ntlm_pswd = None
 ```
 
 Set Permissions for All Python Helpers:
